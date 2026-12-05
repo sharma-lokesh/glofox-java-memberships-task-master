@@ -1,49 +1,50 @@
-# Glofox — Memberships Purchase Take-Home
+# Memberships Purchase API
 
-Welcome, and thanks for interviewing with us.
+A small Spring Boot REST API for selling gym/studio memberships (unlimited plans and class packs) with **in-memory** storage. Built for the Glofox memberships take-home exercise.
 
-This is a **backend take-home exercise in Java**. Aim for about **2–3 hours** of focused work. A solid core beats an unfinished kitchen sink — stop around **3–4 hours** even if stretch goals are unfinished.
+- Java 21, Spring Boot 4, Gradle
+- Integer cents for all money, `YYYY-MM-DD` dates, `snake_case` JSON
+- No database: all data lives in memory and resets when the app restarts
 
-You will discuss your submission in a follow-up technical conversation: design choices, trade-offs, and how you would evolve the system.
+## Quick start
 
-## The domain
+Requires **Java 21+**.
 
-Glofox is a SaaS platform for boutiques, studios, and gyms. Studio owners sell **memberships** (unlimited monthly plans and class packs) to members.
+```bash
+./gradlew bootRun    # starts on http://localhost:8080 and logs the seeded plan ids
+./gradlew test       # runs the automated tests
+```
 
-Your task is to build a small **Memberships Purchase API** for one studio, using **in-memory** storage.
+## Seeded plans
 
-## Timebox and what “done” means
+Plans are defined in `config/SeedData.java` and loaded into the store at startup.
 
-**Required (core):**
+| Id | Name | Type | Active | Price (cents) | Credits | Stock |
+|----|------|------|--------|---------------|---------|-------|
+| `11111111-1111-1111-1111-111111111111` | Monthly Unlimited | `unlimited` | yes | 8000 | none | no limit |
+| `22222222-2222-2222-2222-222222222222` | 10-Class Pack | `pack` | yes | 5000 | 10 | no limit |
+| `33333333-3333-3333-3333-333333333333` | Launch Promo Pack | `pack` | yes | 2500 | 5 | **5 slots** |
+| `44444444-4444-4444-4444-444444444444` | Legacy Plan | `unlimited` | **no** | 6000 | none | cannot be bought |
 
-1. `GET /v1/plans` — list seeded plans  
-2. `POST /v1/memberships/purchases` — purchase a membership  
-3. `GET /v1/memberships/purchases/{id}` — fetch a purchase by id  
-4. Automated tests for the behaviours you consider highest risk  
-5. A short write-up (`SUBMISSION.md`) with assumptions, API choices, known gaps, and approximate time spent  
-
-If those work and the business rules below hold, you are done enough to submit.
-
-## Pre-seeded plans
-
-Plans are defined in [`SeedData.java`](src/main/java/com/glofox/memberships/config/SeedData.java) and logged when the app starts. You do **not** need a create-plan endpoint — seed them into your store at startup.
-
-| Id | Name | Type | Active | Price (cents) | Credits | Remaining slots |
-|----|------|------|--------|---------------|---------|-----------------|
-| `11111111-1111-1111-1111-111111111111` | Monthly Unlimited | `unlimited` | yes | `8000` | — | — |
-| `22222222-2222-2222-2222-222222222222` | 10-Class Pack | `pack` | yes | `5000` | `10` | — |
-| `33333333-3333-3333-3333-333333333333` | Launch Promo Pack | `pack` | yes | `2500` | `5` | **`5`** |
-| `44444444-4444-4444-4444-444444444444` | Legacy Plan | `unlimited` | **no** | `6000` | — | — |
-
-`remaining_slots` is only set for the Launch Promo Pack. Other plans have unlimited inventory for this exercise.
-
-## Required API
-
-Use JSON. Request/response field names may be `snake_case` or `camelCase` — pick one and be consistent. Amounts must be integers in **cents**.
+## API
 
 ### `GET /v1/plans`
 
-Return the seeded plans (including inactive ones). Include enough fields for a client to choose a plan (id, name, type, active, price in cents, credits / remaining slots when applicable).
+Lists every seeded plan, including inactive ones. `remaining_slots` is `null` unless the plan has limited stock.
+
+```json
+[
+  {
+    "id": "33333333-3333-3333-3333-333333333333",
+    "name": "Launch Promo Pack",
+    "type": "pack",
+    "active": true,
+    "price_cents": 2500,
+    "credits": 5,
+    "remaining_slots": 5
+  }
+]
+```
 
 ### `POST /v1/memberships/purchases`
 
@@ -58,129 +59,112 @@ Content-Type: application/json
 }
 ```
 
-Expected behaviour:
+Returns `201 Created`:
 
-1. Validate request shape and semantics (blank name, invalid date, unknown plan, inactive plan, …).
-2. Charge via the provided [`PaymentGateway`](src/main/java/com/glofox/memberships/payment/PaymentGateway.java) port (default bean always succeeds; replace or stub it in tests to simulate failure).
-3. Create a purchase record (id, plan snapshot or plan id, amount in cents, status, start date, …).
-4. Enforce the business rules below.
-5. Return **`201 Created`** with a clear purchase payload including the purchase id and amount charged.
+```json
+{
+  "id": "0b8f6c1e-5d2a-4f7e-9a3b-2c1d4e5f6a7b",
+  "member_name": "Alice",
+  "plan_id": "11111111-1111-1111-1111-111111111111",
+  "plan_name": "Monthly Unlimited",
+  "plan_type": "unlimited",
+  "credits": null,
+  "amount_cents": 8000,
+  "status": "active",
+  "start_date": "2026-09-01",
+  "transaction_id": "..."
+}
+```
 
 ### `GET /v1/memberships/purchases/{id}`
 
-Return the purchase, or an appropriate not-found response.
+Returns the purchase in the same shape as above, or `404 purchase_not_found`.
 
-## Business rules (required)
+### Errors
 
-- Monetary amounts are always integers in **cents** — never floats or decimal strings.
-- Dates are calendar dates (`YYYY-MM-DD`), not timestamps. Timezones are out of scope for this exercise.
-- You cannot purchase an **inactive** plan.
-- A member (identified by `member_name` for this exercise) may have **at most one active unlimited** membership at a time.
-- The **Launch Promo Pack** has finite `remaining_slots`. A successful purchase must decrement inventory. Concurrent purchases must **never** sell more than available or drive inventory below zero.
-- If payment **fails**, no purchase may remain and inventory must not change.
+Every error uses one shape: `{"code": "...", "message": "..."}`.
 
-## Deliberately open decisions
+| Situation | Status | `code` |
+|---|---|---|
+| Blank name, bad or missing `plan_id`, bad or missing date, malformed JSON | 400 | `invalid_request` |
+| Payment declined | 402 | `payment_failed` |
+| Unknown plan | 404 | `plan_not_found` |
+| Unknown or malformed purchase id | 404 | `purchase_not_found` |
+| Member already has an unlimited membership | 409 | `unlimited_already_active` |
+| Promo pack sold out | 409 | `sold_out` |
+| Inactive plan | 422 | `plan_inactive` |
 
-These are not hidden requirements — make a coherent choice and be ready to explain it:
+## Business rules
 
-- Exact error JSON shape and HTTP status mapping  
-- Package / layer layout beyond the hints in this repo  
-- Exact purchase response fields  
-- How you represent “active unlimited” membership  
-- Whether `member_name` uniqueness rules apply beyond the unlimited constraint  
+- An **inactive** plan cannot be purchased.
+- A member has **at most one unlimited** membership. A member is identified by `member_name`, ignoring case and surrounding spaces. Members with an unlimited plan can still buy packs.
+- The **Launch Promo Pack** has 5 slots. Every successful purchase uses one, and concurrent buyers can never sell more than 5 or push the count below zero.
+- If **payment fails**, no purchase is saved and the promo count and the member's unlimited seat are left unchanged.
+- The amount charged is the plan's `price_cents`; plan details are copied onto the purchase.
 
-## Payment gateway
+## How a purchase works
 
-[`PaymentGateway`](src/main/java/com/glofox/memberships/payment/PaymentGateway.java) is a port. [`AlwaysSucceedingPaymentGateway`](src/main/java/com/glofox/memberships/payment/AlwaysSucceedingPaymentGateway.java) is the default bean.
-
-In tests, provide an implementation that throws `PaymentGateway.PaymentFailedException` so you can assert that a failed charge leaves no purchase and does not consume promo inventory.
-
-## Storage
-
-Use **in-memory** storage. [`storage/memory`](src/main/java/com/glofox/memberships/storage/memory/) is an empty package waiting for your implementation — you may organise domain, service, and HTTP layers however you prefer.
-
-Design so swapping in a database-backed store later would be plausible.
-
-## What we evaluate
-
-- **Correctness** under the rules above, including payment failure and promo inventory  
-- **Where the rules live** — handler vs service vs storage, and why  
-- **Concurrency** — especially the last promo slots  
-- **Tests** — which ones you chose and why  
-- **Trade-offs you can defend** — simple and clear beats clever and opaque  
-- **Ownership** — you can walk through and modify your solution in the follow-up  
-
-Stretch features are optional. Core completeness beats volume.
-
-## A note on AI tools
-
-You are welcome to use AI assistants (Cursor, Copilot, ChatGPT, or anything else). Use them the way you would on the job: as a collaborator whose output you understand and own.
-
-In the follow-up we will ask you to walk through your code and the choices behind it. If you would rather not use AI, that is also fine.
-
-## Running the skeleton
-
-Requires **Java 21+** (the project uses a Java 21 toolchain).
-
-```bash
-./gradlew bootRun    # starts on :8080; logs seeded plan ids
-./gradlew test       # runs tests once you write them
+```
+PurchaseController          checks the request shape (name, UUID, date)
+  → PurchaseService         business rules, in this order:
+      1. find the plan, reject if unknown or inactive
+      2. RESERVE the scarce thing, atomically
+           unlimited plan → the member's single "unlimited seat"
+           promo pack     → one stock slot
+      3. charge the PaymentGateway (no lock held)
+      4. save the purchase
+      5. if anything failed after step 2, RELEASE the reservation
+  → MembershipStore         small atomic operations + storage
 ```
 
-No solution tests ship in this repo — write the ones that matter.
+Reserving before charging means two buyers can never both take the last slot, and a declined card gives the slot straight back. Slots use a compare-and-set loop and the unlimited seat uses an atomic `Set.add`, so there is no lock around the (possibly slow) payment call.
 
-## Suggested layout (optional)
+## Project layout
 
 ```text
 src/main/java/com/glofox/memberships/
-├── MembershipsApplication.java      # boots app; logs seed plans
-├── config/SeedData.java             # seeded plans
-├── payment/                         # PaymentGateway port + default success impl
-├── storage/memory/                  # empty — your in-memory store
-├── ...                              # your HTTP / domain / service packages
+├── MembershipsApplication.java        boots the app, logs seeded plans
+├── config/SeedData.java               the four seeded plans
+├── domain/                            Plan, PlanType, Purchase, PurchaseStatus
+├── payment/                           PaymentGateway port + always-succeeding default
+├── service/
+│   ├── PurchaseService.java           all business rules
+│   └── MembershipException.java       domain errors, each with a stable code
+├── storage/
+│   ├── MembershipStore.java           storage port (atomic reserve/release operations)
+│   └── memory/InMemoryMembershipStore.java
+└── web/                               controllers, request/response records, error handler
+
+src/test/java/com/glofox/memberships/
+├── MembershipsApplicationTests.java   context-load smoke test
+├── service/PurchaseServiceTest.java   rules + concurrency, no HTTP
+└── web/PurchaseApiTest.java           status codes, error codes, JSON field names
 ```
 
-You may add Spring Web controllers, records, exceptions, etc. Prefer clarity over frameworks for their own sake.
-
-## Stretch (optional)
-
-Only if the core is solid — do not block submission on these:
-
-- `POST /v1/memberships/purchases/{id}/cancel` — soft cancel; restore promo inventory when applicable  
-- `Idempotency-Key` header on purchase  
-- `GET /v1/memberships/purchases` with `page` / `limit` / `has_more`  
-- Structured error body with machine-readable codes  
-- Distinguish payment decline vs gateway outage  
-
-## Submitting
-
-1. Complete the core scope and `SUBMISSION.md` (see template below).  
-2. Share your solution as instructed by your recruiter (zip, private repo, or branch).  
-
----
-
-### `SUBMISSION.md` template
-
-Copy to `SUBMISSION.md` and fill in:
-
-```markdown
-## Time spent
-Approximately: _
-
-## Assumptions
--
-
-## API / design choices
--
+Controllers only handle HTTP and input shape. Rules live in the service. The store exposes the atomic primitives a database could provide later (conditional updates and a unique index), so swapping storage is a contained change.
 
 ## Tests
-What I covered and why:
 
-## Known gaps / what I would do next
--
+- **Service tests** (plain JUnit): inactive or unknown plan, blank name, the one-unlimited rule, promo sell-out, failed payment leaving no trace, reservation released on unexpected gateway errors, and three concurrency tests (100 buyers for 5 slots, 50 same-member unlimited attempts, and a gateway that fails every other payment).
+- **API tests** (standalone MockMvc): status codes, error codes, JSON field names, and that a declined payment leaves the promo at 5 slots.
 
-## AI tools used (optional)
--
+## Trying it by hand
+
+With the app running, in another terminal:
+
+```bash
+curl http://localhost:8080/v1/plans
+
+curl -X POST http://localhost:8080/v1/memberships/purchases \
+  -H "Content-Type: application/json" \
+  -d '{"member_name":"Alice","plan_id":"11111111-1111-1111-1111-111111111111","start_date":"2026-09-01"}'
 ```
 
-Good luck — we look forward to talking through your solution.
+Two helpers are included:
+
+- `requests.http`: ready-made requests for IntelliJ's built-in HTTP client.
+- `test-api.sh`: runs every scenario (happy path, validation, one-unlimited rule, promo sell-out, and 20 simultaneous buyers) and prints PASS/FAIL. Restart the app first so the promo is back at 5 slots, then run `bash test-api.sh`.
+
+## Limitations
+
+See `SUBMISSION.md` for assumptions and the full list. The main ones: in-memory storage (data is lost on restart and the guarantees only hold for one running instance), members are identified only by name, no cancel endpoint, no idempotency key for retried purchases, and the provided payment gateway always succeeds, so declines are only exercised in tests.
